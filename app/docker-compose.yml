@@ -1,0 +1,541 @@
+services:
+  riven-db:
+    image: postgres:17-alpine
+    container_name: riven-db
+    restart: unless-stopped
+    security_opt:
+    - seccomp:unconfined
+    privileged: true
+    ports:
+      - "5432:5432"
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: riven
+    volumes:
+      - /opt/media-server/riven/db:/var/lib/postgresql/data/pgdata
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  riven:
+    image: ghcr.io/rivenmedia/riven:main
+    container_name: riven
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    tty: true
+    shm_size: 1024m
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      RIVEN_FORCE_ENV: "true"
+      RIVEN_DATABASE_HOST: "postgresql+psycopg2://postgres:postgres@riven-db:5432/riven"
+
+      # VFS
+      RIVEN_FILESYSTEM_MOUNT_PATH: /mount
+      RIVEN_UPDATERS_LIBRARY_PATH: /mount
+      RIVEN_FILESYSTEM_SEPARATE_ANIME_DIRS: "true"
+
+      # Real-Debrid
+      RIVEN_DOWNLOADERS_REAL_DEBRID_ENABLED: "true"
+      RIVEN_DOWNLOADERS_REAL_DEBRID_API_KEY: ${RIVEN_RD_API_KEY}
+
+      # Cache / streaming
+      RIVEN_FILESYSTEM_CACHE_DIR: /riven/data/cache
+      RIVEN_FILESYSTEM_CACHE_MAX_SIZE_MB: "5120"
+      RIVEN_FILESYSTEM_CACHE_TTL_SECONDS: "7200"
+      RIVEN_FILESYSTEM_CACHE_EVICTION: LRU
+      RIVEN_FILESYSTEM_CACHE_METRICS: "true"
+      RIVEN_FILESYSTEM_CHUNK_SIZE_MB: "8"
+      RIVEN_FILESYSTEM_FETCH_AHEAD_CHUNKS: "4"
+
+      # Optional integrations
+      RIVEN_UPDATERS_PLEX_ENABLED: "false"
+      RIVEN_UPDATERS_PLEX_URL: ${RIVEN_PLEX_URL}
+      RIVEN_UPDATERS_PLEX_TOKEN: ${RIVEN_PLEX_TOKEN}
+      RIVEN_UPDATERS_JELLYFIN_ENABLED: "true"
+      RIVEN_UPDATERS_JELLYFIN_URL: ${RIVEN_JELLYFIN_URL}
+      RIVEN_UPDATERS_JELLYFIN_API_KEY: ${RIVEN_JELLYFIN_API_KEY}
+      RIVEN_UPDATERS_EMBY_ENABLED: "false"
+      RIVEN_SCRAPING_PROWLARR_ENABLED: "true"
+      RIVEN_SCRAPING_PROWLARR_URL: http://prowlarr:9696
+      RIVEN_SCRAPING_PROWLARR_API_KEY: ${PROWLARR_API_KEY}
+      RIVEN_SCRAPING_MEDIAFUSION_ENABLED: "false"
+    volumes:
+      - /opt/media-server/riven/data:/riven/data
+      - /opt/media-server/riven/mount:/mount:rshared
+      # - /opt/media-server/riven/overrides/mediafusion.py:/riven/src/program/services/scrapers/mediafusion.py:ro
+      # - /opt/media-server/riven/overrides/shared.py:/riven/src/program/services/scrapers/shared.py:ro
+      # - /opt/media-server/riven/overrides/prowlarr.py:/riven/src/program/services/scrapers/prowlarr.py:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      riven-db:
+        condition: service_healthy
+
+  riven-frontend:
+    image: ghcr.io/rivenmedia/riven-frontend:main
+    container_name: riven-frontend
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      ORIGIN: ${RIVEN_ORIGIN}
+      BACKEND_URL: ${RIVEN_BACKEND_URL}
+      DIALECT: sqlite
+      DATABASE_URL: /riven/data/auth.db
+      BETTER_AUTH_SECRET: ${RIVEN_FRONTEND_AUTH_SECRET}
+      BACKEND_API_KEY: ${RIVEN_BACKEND_API_KEY}
+      TZ: ${TZ}
+    volumes:
+      - /opt/media-server/riven/frontend-data:/riven/data
+    depends_on:
+      - riven
+
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    restart: unless-stopped
+    ports:
+      - "8096:8096"
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - /opt/media-server/jellyfin/config:/config
+      - /opt/media-server/riven/mount:/mount:rslave
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - riven
+
+  plex:
+    image: lscr.io/linuxserver/plex:latest
+    container_name: plex
+    restart: unless-stopped
+    ports:
+      - "32400:32400"
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      VERSION: docker
+      PLEX_CLAIM: ${PLEX_CLAIM}
+    volumes:
+      - /opt/media-server/plex/config:/config
+      - /opt/media-server/riven/mount:/mount:rslave
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - riven
+
+  emby:
+    image: lscr.io/linuxserver/emby:latest
+    container_name: emby
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    ports:
+      - "8097:8096"
+      - "8921:8920"
+    volumes:
+      - /opt/media-server/emby/config:/config
+      - /opt/media-server/riven/mount:/mount:rslave
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - riven
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    restart: unless-stopped
+    ports:
+      - "9696:9696"
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - /opt/media-server/prowlarr/config:/config
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    restart: unless-stopped
+    ports:
+      - "7878:7878"
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - /opt/media-server/radarr/config:/config
+      - /opt/media-server/radarr/library/movies:/movies
+      - /opt/media-server/riven/mount:/mount:rslave
+      - /opt/media-server/riven/mount:/media:rslave
+    depends_on:
+      - riven
+
+  radarr-movie-sync:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr-movie-sync
+    restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - /sync-radarr-movies.sh
+    environment:
+      TZ: ${TZ}
+      SOURCE_DIR: /mount/movies
+      TARGET_DIR: /movies
+      INTERVAL: "30"
+    volumes:
+      - /opt/media-server/radarr-sync-movies.sh:/sync-radarr-movies.sh:ro
+      - /opt/media-server/radarr/library/movies:/movies
+      - /opt/media-server/riven/mount:/mount:rslave
+    depends_on:
+      - radarr
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    restart: unless-stopped
+    ports:
+      - "8989:8989"
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - /opt/media-server/sonarr/config:/config
+      - /opt/media-server/sonarr/library/shows:/tv
+      - /opt/media-server/riven/mount:/mount:rslave
+      - /opt/media-server/riven/mount:/media:rslave
+    depends_on:
+      - riven
+
+  sonarr-show-sync:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr-show-sync
+    restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - /sync-sonarr-shows.sh
+    environment:
+      TZ: ${TZ}
+      SOURCE_DIR: /mount/shows
+      TARGET_DIR: /tv
+      INTERVAL: "30"
+    volumes:
+      - /opt/media-server/sonarr-sync-shows.sh:/sync-sonarr-shows.sh:ro
+      - /opt/media-server/sonarr/library/shows:/tv
+      - /opt/media-server/riven/mount:/mount:rslave
+    depends_on:
+      - sonarr
+
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    restart: unless-stopped
+    ports:
+      - "8191:8191"
+    environment:
+      LOG_LEVEL: info
+      LOG_HTML: "false"
+      CAPTCHA_SOLVER: none
+      TZ: ${TZ}
+
+  comet-postgres:
+    image: postgres:17-alpine
+    container_name: comet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: comet
+      POSTGRES_PASSWORD: comet
+      POSTGRES_DB: comet
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_buffers=8MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - work_mem=8MB
+      - -c
+      - max_connections=100
+    volumes:
+      - /opt/media-server/comet/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U comet -d comet"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  comet:
+    image: g0ldyy/comet
+    container_name: comet
+    restart: unless-stopped
+    ports:
+      - "8001:8000"
+    environment:
+      ADMIN_DASHBOARD_PASSWORD: ${COMET_ADMIN_DASHBOARD_PASSWORD}
+      DATABASE_TYPE: postgresql
+      DATABASE_URL: comet:comet@comet-postgres:5432/comet
+      PUBLIC_BASE_URL: ${COMET_PUBLIC_BASE_URL}
+      SCRAPE_PROWLARR: ${COMET_SCRAPE_PROWLARR}
+      PROWLARR_URL: http://prowlarr:9696
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY}
+      SCRAPE_TORRENTIO: ${COMET_SCRAPE_TORRENTIO}
+      SCRAPE_MEDIAFUSION: ${COMET_SCRAPE_MEDIAFUSION}
+    volumes:
+      - /opt/media-server/comet/data:/app/data
+    depends_on:
+      comet-postgres:
+        condition: service_healthy
+      prowlarr:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  mediafusion-postgres:
+    image: postgres:17-alpine
+    container_name: mediafusion-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mediafusion
+      POSTGRES_PASSWORD: mediafusion
+      POSTGRES_DB: mediafusion
+      POSTGRES_INITDB_ARGS: --data-checksums
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - default_statistics_target=100
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - work_mem=16MB
+      - -c
+      - huge_pages=off
+      - -c
+      - min_wal_size=1GB
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - max_worker_processes=4
+      - -c
+      - max_parallel_workers_per_gather=2
+      - -c
+      - max_parallel_workers=4
+      - -c
+      - max_parallel_maintenance_workers=2
+    volumes:
+      - /opt/media-server/mediafusion/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mediafusion -d mediafusion"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  mediafusion-redis:
+    image: redis:latest
+    container_name: mediafusion-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --save 60 1 --maxmemory-policy allkeys-lru
+    volumes:
+      - /opt/media-server/mediafusion/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mediafusion-browserless:
+    image: browserless/chrome:latest
+    container_name: mediafusion-browserless
+    restart: unless-stopped
+    environment:
+      ENABLE_DEBUGGER: "false"
+      PREBOOT_CHROME: "true"
+      MAX_CONCURRENT_SESSIONS: "4"
+      CONNECTION_TIMEOUT: "60000"
+
+  mediafusion:
+    image: mhdzumair/mediafusion:5.4.8
+    container_name: mediafusion
+    restart: unless-stopped
+    ports:
+      - "8002:8000"
+    environment:
+      HOST_URL: ${MEDIAFUSION_HOST_URL}
+      POSTER_HOST_URL: ${MEDIAFUSION_POSTER_HOST_URL}
+      CONTACT_EMAIL: ${MEDIAFUSION_CONTACT_EMAIL}
+      DEFAULT_COLOR_SCHEME: ${MEDIAFUSION_DEFAULT_COLOR_SCHEME}
+      POSTGRES_URI: postgresql+asyncpg://mediafusion:mediafusion@mediafusion-postgres:5432/mediafusion
+      REDIS_URL: redis://mediafusion-redis:6379
+      PROWLARR_URL: http://prowlarr:9696
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY}
+      PROWLARR_IMMEDIATE_MAX_PROCESS: ${MEDIAFUSION_PROWLARR_IMMEDIATE_MAX_PROCESS}
+      PROWLARR_IMMEDIATE_MAX_PROCESS_TIME: ${MEDIAFUSION_PROWLARR_IMMEDIATE_MAX_PROCESS_TIME}
+      PROWLARR_SEARCH_INTERVAL_HOUR: ${MEDIAFUSION_PROWLARR_SEARCH_INTERVAL_HOUR}
+      PROWLARR_LIVE_TITLE_SEARCH: ${MEDIAFUSION_PROWLARR_LIVE_TITLE_SEARCH}
+      IS_SCRAP_FROM_PROWLARR: ${MEDIAFUSION_IS_SCRAP_FROM_PROWLARR}
+      IS_SCRAP_FROM_TORRENTIO: ${MEDIAFUSION_IS_SCRAP_FROM_TORRENTIO}
+      IS_SCRAP_FROM_MEDIAFUSION: ${MEDIAFUSION_IS_SCRAP_FROM_MEDIAFUSION}
+      IS_SCRAP_FROM_ZILEAN: ${MEDIAFUSION_IS_SCRAP_FROM_ZILEAN}
+      PUBLIC_INDEXERS_LIVE_SEARCH_ENABLE_CLOUDFLARE_SOLVER: ${MEDIAFUSION_PUBLIC_INDEXERS_LIVE_SEARCH_ENABLE_CLOUDFLARE_SOLVER}
+      SCRAPLING_CDP_URL: ws://mediafusion-browserless:3000
+      TASKIQ_SINGLE_WORKER_MODE: "true"
+      ENABLE_RATE_LIMIT: ${MEDIAFUSION_ENABLE_RATE_LIMIT}
+      SECRET_KEY: ${MEDIAFUSION_SECRET_KEY}
+      API_PASSWORD: ${MEDIAFUSION_API_PASSWORD}
+    depends_on:
+      mediafusion-postgres:
+        condition: service_healthy
+      mediafusion-redis:
+        condition: service_healthy
+      mediafusion-browserless:
+        condition: service_started
+      prowlarr:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 1m
+      timeout: 10s
+      retries: 5
+      start_period: 5m
+
+  mediafusion-worker:
+    image: mhdzumair/mediafusion:5.4.8
+    container_name: mediafusion-worker
+    restart: unless-stopped
+    command: ["taskiq", "worker", "api.taskiq_worker:broker_default", "--workers", "1", "--max-async-tasks", "8", "--ack-type", "when_executed"]
+    environment:
+      HOST_URL: ${MEDIAFUSION_HOST_URL}
+      POSTER_HOST_URL: ${MEDIAFUSION_POSTER_HOST_URL}
+      CONTACT_EMAIL: ${MEDIAFUSION_CONTACT_EMAIL}
+      DEFAULT_COLOR_SCHEME: ${MEDIAFUSION_DEFAULT_COLOR_SCHEME}
+      POSTGRES_URI: postgresql+asyncpg://mediafusion:mediafusion@mediafusion-postgres:5432/mediafusion
+      REDIS_URL: redis://mediafusion-redis:6379
+      PROWLARR_URL: http://prowlarr:9696
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY}
+      PROWLARR_IMMEDIATE_MAX_PROCESS: ${MEDIAFUSION_PROWLARR_IMMEDIATE_MAX_PROCESS}
+      PROWLARR_IMMEDIATE_MAX_PROCESS_TIME: ${MEDIAFUSION_PROWLARR_IMMEDIATE_MAX_PROCESS_TIME}
+      PROWLARR_SEARCH_INTERVAL_HOUR: ${MEDIAFUSION_PROWLARR_SEARCH_INTERVAL_HOUR}
+      PROWLARR_LIVE_TITLE_SEARCH: ${MEDIAFUSION_PROWLARR_LIVE_TITLE_SEARCH}
+      IS_SCRAP_FROM_PROWLARR: ${MEDIAFUSION_IS_SCRAP_FROM_PROWLARR}
+      IS_SCRAP_FROM_TORRENTIO: ${MEDIAFUSION_IS_SCRAP_FROM_TORRENTIO}
+      IS_SCRAP_FROM_MEDIAFUSION: ${MEDIAFUSION_IS_SCRAP_FROM_MEDIAFUSION}
+      IS_SCRAP_FROM_ZILEAN: ${MEDIAFUSION_IS_SCRAP_FROM_ZILEAN}
+      PUBLIC_INDEXERS_LIVE_SEARCH_ENABLE_CLOUDFLARE_SOLVER: ${MEDIAFUSION_PUBLIC_INDEXERS_LIVE_SEARCH_ENABLE_CLOUDFLARE_SOLVER}
+      SCRAPLING_CDP_URL: ws://mediafusion-browserless:3000
+      TASKIQ_SINGLE_WORKER_MODE: "true"
+      ENABLE_RATE_LIMIT: ${MEDIAFUSION_ENABLE_RATE_LIMIT}
+      SECRET_KEY: ${MEDIAFUSION_SECRET_KEY}
+      API_PASSWORD: ${MEDIAFUSION_API_PASSWORD}
+    depends_on:
+      mediafusion-postgres:
+        condition: service_healthy
+      mediafusion-redis:
+        condition: service_healthy
+      mediafusion-browserless:
+        condition: service_started
+      prowlarr:
+        condition: service_started
+
+  dnsmasq:
+    image: drpsychick/dnsmasq
+    container_name: dnsmasq
+    restart: unless-stopped
+    ports:
+      - "${DNSMASQ_BIND_IP:-127.0.0.1}:53:53/tcp"
+      - "${DNSMASQ_BIND_IP:-127.0.0.1}:53:53/udp"
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - /opt/media-server/dnsmasq/dnsmasq.conf:/etc/dnsmasq.conf
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TUNNEL_TOKEN}
+    depends_on:
+      - caddy
+
+  caddy:
+    build:
+      context: /opt/media-server/caddy
+      dockerfile: Dockerfile
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    dns:
+      - 1.1.1.1
+      - 1.0.0.1
+    environment:
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN}
+    volumes:
+      - /opt/media-server/caddy/Caddyfile:/etc/caddy/Caddyfile
+      - /opt/media-server/caddy/data:/data
+      - /opt/media-server/caddy/config:/config
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  aiostreams:
+    image: ghcr.io/viren070/aiostreams:latest
+    container_name: aiostreams
+    restart: unless-stopped
+    ports:
+      - "4000:3000"
+    environment:
+      BASE_URL: ${AIOSTREAMS_BASE_URL}   # e.g. http://<your-ip>:4000
+      SECRET_KEY: ${AIOSTREAMS_SECRET_KEY}  # 64-char hex string
+      TZ: ${TZ}
+    volumes:
+      - /opt/media-server/aiostreams/data:/app/data
+
+volumes: {}

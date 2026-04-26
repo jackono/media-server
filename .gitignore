@@ -1,0 +1,32 @@
+.codex
+
+# Secrets
+app/.env
+*.env
+!.env.example
+!app/.env.example
+
+# Runtime and service state
+aiostreams/data/
+caddy/config/
+caddy/data/
+comet/data/
+comet/postgres/
+emby/config/
+jellyfin/config/
+mediafusion/postgres/
+mediafusion/redis/
+plex/config/
+prowlarr/config/
+radarr/config/
+radarr/library/
+riven/data/
+riven/db/
+riven/frontend-data/
+riven/mount/
+sonarr/config/
+sonarr/library/
+
+# Local OS/editor noise
+.DS_Store
+Thumbs.db

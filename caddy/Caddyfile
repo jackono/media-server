@@ -1,0 +1,69 @@
+{
+    email you@example.com
+}
+
+example.com {
+    tls {
+        dns cloudflare {env.CF_DNS_API_TOKEN}
+    }
+    reverse_proxy 172.18.0.1:3000
+}
+
+*.example.com {
+    tls {
+        dns cloudflare {env.CF_DNS_API_TOKEN}
+    }
+
+    @emby host emby.example.com
+    handle @emby {
+        redir / /web 302
+        reverse_proxy emby:8096
+    }
+
+    @jellyfin host jellyfin.example.com
+    handle @jellyfin {
+        reverse_proxy jellyfin:8096
+    }
+
+    @riven host riven.example.com
+    handle @riven {
+        reverse_proxy riven-frontend:3000
+    }
+
+    @plex host plex.example.com
+    handle @plex {
+        reverse_proxy plex:32400
+    }
+
+    @radarr host radarr.example.com
+    handle @radarr {
+        reverse_proxy radarr:7878
+    }
+
+    @sonarr host sonarr.example.com
+    handle @sonarr {
+        reverse_proxy sonarr:8989
+    }
+
+    @prowlarr host prowlarr.example.com
+    handle @prowlarr {
+        reverse_proxy prowlarr:9696
+    }
+
+    @comet host comet.example.com
+    handle @comet {
+        reverse_proxy comet:8000
+    }
+
+    @mediafusion host mediafusion.example.com
+    handle @mediafusion {
+        reverse_proxy mediafusion:8000
+    }
+
+    @aiostreams host aiostreams.example.com
+    handle @aiostreams {
+        reverse_proxy aiostreams:3000
+    }
+
+    respond 404
+}
